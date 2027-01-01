@@ -18,7 +18,8 @@
 | 模块名 / 应用名 | `TgBB`（Telegram Bubble Back 缩写） |
 | 包名 / namespace | `com.ldbsmh.telegrambubbleback` |
 | 入口类 | `com.ldbsmh.telegrambubbleback.TgBubbleBackModule` |
-| 版本 | `0.1.6`（versionCode `7`） |
+| 版本 | `0.1.7`（versionCode `8`） |
+| 仓库 | https://github.com/ldbsmh/TgBB |
 | minSdk / targetSdk / compileSdk | 33 / 37 / 37 |
 | buildToolsVersion | `36.0.0` |
 | Java 语言级别 | 17 |
@@ -255,7 +256,8 @@ TgBB/
 
 | 版本 | versionCode | 变更 |
 | --- | --- | --- |
-| 0.1.6 | 7 | 当前版本；新增日志开关（模块 App 设置页 + 远程偏好同步），日志默认关闭 |
+| 0.1.7 | 8 | 当前版本；设置页开关不再被标题栏遮挡、日志开关监听器改弱引用、回调弱引用防泄漏、按包名装 hook、加载/适配诊断日志始终输出 |
+| 0.1.6 | 7 | 新增日志开关（模块 App 设置页 + 远程偏好同步），日志默认关闭 |
 | 0.1.5 | 6 | 日志改走 libxposed 框架日志 API（XposedInterface.log），早期/未 attach 时回落 Log.i |
 | 0.1.4 | 5 | 诊断增强：appContext 缺失不再静默、onCreate/onDestroy 父类兜底、明确记录锚点缺失后果 |
 | 0.1.3 | 4 | DEX 自适应：目标 Activity 按 Manifest launcher / bubble 声明兜底、页面栈优先已知类型（签名仅零命中时启用）、气泡 Activity 按类名特征认、挂钩目标容错 |
