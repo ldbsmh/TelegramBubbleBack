@@ -149,7 +149,7 @@ org.telegram.messenger
 ## 5. 日志判据与日志开关
 
 **日志默认关闭。** 开关在模块 App 里：打开 TelegramBubbleBack App，拨「输出日志」。
-开关为关时**完全不输出任何日志**（`log()` 直接返回）；为开时才写到框架日志。
+开关为关时普通判定日志不输出（`log()` 直接返回），仅加载/适配诊断行（module loaded、target activity、stack holder fields 等）始终输出，方便排查模块是否加载、适配走哪条路；为开时判定日志也写到框架日志。
 
 开关怎么传过去：
 

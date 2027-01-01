@@ -73,7 +73,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  */
 public class TgBubbleBackModule extends XposedModule {
     private static final String TAG = "TgBubbleBack";
-    private static final String BUILD_TAG = "v0.1.6";
+    private static final String BUILD_TAG = "v0.1.7";
 
     public TgBubbleBackModule() {
         // 框架按 java_init.list 反射实例化，构造函数里就把实例挂上，
@@ -103,11 +103,21 @@ public class TgBubbleBackModule extends XposedModule {
     // OnBackInvokedDispatcher.PRIORITY_OVERLAY
     private static final int PRIORITY_OVERLAY = 1;
 
-    /** 本模块为每个 Activity 注册的回调，onDestroy 时注销。 */
-    private static final Map<Activity, OnBackInvokedCallback> sOurCallbacks = new WeakHashMap<>();
+    /**
+     * 本模块为每个 Activity 注册的回调，onDestroy 时注销。
+     * value 必须弱引用：回调对象强引用 Activity，若 value 强引用，
+     * WeakHashMap 的 value 反过来钉住 key，onDestroy 注销漏掉时
+     * Activity 永远回收不了。注册期间回调由 dispatcher 强持有，
+     * 弱 value 不影响存活。
+     */
+    private static final Map<Activity, java.lang.ref.WeakReference<OnBackInvokedCallback>>
+            sOurCallbacks = new WeakHashMap<>();
     /** 已 hook 过 onBackInvoked 的 Telegram 自有回调类。 */
     private static final Set<Class<?>> sHookedTgCallbackClasses = ConcurrentHashMap.newKeySet();
-    private static volatile boolean sHooked;
+    /** 已装 hook 的包名：web/main 两包同进程时各自装，不能共用一个标志。 */
+    private static final Set<String> sHookedPackages = ConcurrentHashMap.newKeySet();
+    /** Activity.finish 只 hook 一次（第二个包进来时跳过，避免重复拦截）。 */
+    private static volatile boolean sFinishHooked;
 
     /** 一次返回处理上下文：finish 转换只认返回开始时锁存的判定。 */
     private static final class BackCtx {
@@ -165,20 +175,30 @@ public class TgBubbleBackModule extends XposedModule {
     private static volatile boolean sPrefWatcherRegistered;
 
     /**
-     * 注册偏好变更监听：模块 App 里改开关后，注入进程侧能立刻生效，
-     * 不必等重启 Telegram。注册失败（框架不支持/已注册）静默忽略。
+     * 偏好监听器必须静态强引用持有：SharedPreferences 的监听器表是弱引用，
+     * 传匿名 lambda 注册完就没人引用，GC 后监听静默失效——拨开关不再
+     * 实时生效，只能等进程重启重读。这是日志开关最容易踩的坑。
      */
-    private static void watchLogPref() {
+    private static final android.content.SharedPreferences.OnSharedPreferenceChangeListener
+            sPrefListener = (prefs, key) -> {
+        // key 为 null 表示整组被 clear，同样要刷新缓存。
+        if (key == null || PREF_LOG.equals(key)) {
+            sLogEnabled = prefs.getBoolean(PREF_LOG, false);
+        }
+    };
+
+    /**
+     * 注册偏好变更监听：模块 App 里改开关后，注入进程侧能立刻生效，
+     * 不必等重启 Telegram。注册失败（框架不支持/已注册）静默忽略，
+     * 但不置已注册标记，下次 onPackageLoaded 还能重试。
+     */
+    private static synchronized void watchLogPref() {
         if (sPrefWatcherRegistered) return;
         TgBubbleBackModule inst = sInstance;
         if (inst == null) return;
         try {
-            inst.getRemotePreferences(PREFS_NAME).registerOnSharedPreferenceChangeListener(
-                    (prefs, key) -> {
-                        if (PREF_LOG.equals(key)) {
-                            sLogEnabled = prefs.getBoolean(PREF_LOG, false);
-                        }
-                    });
+            inst.getRemotePreferences(PREFS_NAME)
+                    .registerOnSharedPreferenceChangeListener(sPrefListener);
             sPrefWatcherRegistered = true;
         } catch (Throwable ignored) {
         }
@@ -186,11 +206,17 @@ public class TgBubbleBackModule extends XposedModule {
 
     /**
      * 日志走 libxposed 框架的 log()（LSPosed 侧可见），不再用 android.util.Log。
-     * 开关关闭时完全不输出任何日志。
+     * 普通判定日志受设置开关控制；加载/适配诊断走 logAlways 始终输出，
+     * 否则日志默认关时排查连模块有没有加载、适配走哪条路都看不到。
      * 框架日志级别常量直接用 android.util.Log 的数值（libxposed 未单独定义）。
      */
     private static void log(String msg) {
         if (!logEnabled()) return;
+        logAlways(msg);
+    }
+
+    /** 加载/适配诊断日志：不受日志开关控制，始终输出。 */
+    private static void logAlways(String msg) {
         TgBubbleBackModule inst = sInstance;
         if (inst != null) {
             try {
@@ -205,7 +231,7 @@ public class TgBubbleBackModule extends XposedModule {
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
-        log("module loaded: process=" + param.getProcessName()
+        logAlways("module loaded: process=" + param.getProcessName()
                 + " systemServer=" + param.isSystemServer()
                 + " api=" + getApiVersion() + " build=" + BUILD_TAG);
     }
@@ -214,23 +240,25 @@ public class TgBubbleBackModule extends XposedModule {
     public void onPackageLoaded(PackageLoadedParam param) {
         String pkg = param.getPackageName();
         if (!PKG_WEB.equals(pkg) && !PKG_MAIN.equals(pkg)) return;
-        if (sHooked) return;
-        sHooked = true;
+        if (!sHookedPackages.add(pkg)) return;
         watchLogPref();
         ClassLoader cl = param.getDefaultClassLoader();
-        log("package loaded: pkg=" + pkg + " first=" + param.isFirstPackage());
+        logAlways("package loaded: pkg=" + pkg + " first=" + param.isFirstPackage());
         List<Class<?>> targets = resolveTargetClasses(cl, pkg);
         for (Class<?> cls : targets) {
             try {
                 hookActivityClass(cls);
             } catch (Throwable t) {
-                log("hook activity failed: " + cls.getName() + " err=" + t);
+                logAlways("hook activity failed: " + cls.getName() + " err=" + t);
             }
         }
         if (targets.isEmpty()) {
-            log("no target activity resolved: module inert");
+            logAlways("no target activity resolved: module inert");
         }
         // finish 声明在 Activity 上，hook 后按 thisObject 类过滤。
+        // 第二个包同进程进来时 finish 已 hook 过，跳过避免重复拦截。
+        if (sFinishHooked) return;
+        sFinishHooked = true;
         try {
             hook(Activity.class.getMethod("finish")).intercept(chain -> {
                 Object self = chain.getThisObject();
@@ -239,9 +267,10 @@ public class TgBubbleBackModule extends XposedModule {
                 }
                 return chain.proceed();
             });
-            log("hooked Activity.finish (filtered)");
+            logAlways("hooked Activity.finish (filtered)");
         } catch (Throwable t) {
-            log("hook Activity.finish failed: " + t);
+            sFinishHooked = false;
+            logAlways("hook Activity.finish failed: " + t);
         }
     }
 
@@ -264,7 +293,7 @@ public class TgBubbleBackModule extends XposedModule {
                 Class<?> c = tryLoad(cl, name);
                 if (c != null && isActivityClass(c) && !out.contains(c)) {
                     out.add(c);
-                    log("resolved launch via manifest launcher: " + name);
+                    logAlways("resolved launch via manifest launcher: " + name);
                     break;
                 }
             }
@@ -276,13 +305,13 @@ public class TgBubbleBackModule extends XposedModule {
                 Class<?> c = tryLoad(cl, name);
                 if (c != null && isActivityClass(c) && !out.contains(c)) {
                     out.add(c);
-                    log("resolved bubble via manifest: " + name);
+                    logAlways("resolved bubble via manifest: " + name);
                     break;
                 }
             }
         }
         sTargetActivityClasses.addAll(out);
-        for (Class<?> c : out) log("target activity: " + c.getName());
+        for (Class<?> c : out) logAlways("target activity: " + c.getName());
         return out;
     }
 
@@ -519,13 +548,14 @@ public class TgBubbleBackModule extends XposedModule {
             return;
         }
         synchronized (sOurCallbacks) {
-            if (sOurCallbacks.containsKey(a)) return;
+            java.lang.ref.WeakReference<OnBackInvokedCallback> ref = sOurCallbacks.get(a);
+            if (ref != null && ref.get() != null) return;
         }
         OnBackInvokedCallback cb = Build.VERSION.SDK_INT >= 34
                 ? new AnimCallback(a) : new PlainCallback(a);
         a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(PRIORITY_OVERLAY, cb);
         synchronized (sOurCallbacks) {
-            sOurCallbacks.put(a, cb);
+            sOurCallbacks.put(a, new java.lang.ref.WeakReference<>(cb));
         }
         log("callback registered: activity=" + a.getClass().getSimpleName()
                 + " priority=" + PRIORITY_OVERLAY + " sdk=" + Build.VERSION.SDK_INT);
@@ -534,7 +564,8 @@ public class TgBubbleBackModule extends XposedModule {
     private static void unregisterOurCallback(Activity a) {
         OnBackInvokedCallback cb;
         synchronized (sOurCallbacks) {
-            cb = sOurCallbacks.remove(a);
+            java.lang.ref.WeakReference<OnBackInvokedCallback> ref = sOurCallbacks.remove(a);
+            cb = ref == null ? null : ref.get();
         }
         if (cb == null) return;
         try {
@@ -699,7 +730,8 @@ public class TgBubbleBackModule extends XposedModule {
     private static OnBackInvokedCallback findTgCallback(Activity a) {
         OnBackInvokedCallback ours;
         synchronized (sOurCallbacks) {
-            ours = sOurCallbacks.get(a);
+            java.lang.ref.WeakReference<OnBackInvokedCallback> ref = sOurCallbacks.get(a);
+            ours = ref == null ? null : ref.get();
         }
         Class<?> c = a.getClass();
         while (c != null && c != Object.class) {
@@ -988,7 +1020,8 @@ public class TgBubbleBackModule extends XposedModule {
             sb.append(" ").append(f.getName())
                     .append(":").append(f.getType().getSimpleName());
         }
-        log(sb.toString());
+        // 适配结果诊断：始终输出，日志开关关时也能判 via=known/signature-fallback。
+        logAlways(sb.toString());
     }
 
     /** 页面栈方法解析：getFragmentStack 优先，否则按签名（无参返回 List）挑一个。 */
