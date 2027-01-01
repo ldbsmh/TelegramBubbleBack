@@ -1,4 +1,4 @@
-package com.ldbsmh.telegrambubbleback;
+package com.ldbsmh.tgbb;
 
 import android.app.Activity;
 import android.os.Build;
@@ -71,11 +71,11 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  * </ul>
  * 13.4.6 是验证基线，不是只能跑这一版。
  */
-public class TgBubbleBackModule extends XposedModule {
-    private static final String TAG = "TgBubbleBack";
-    private static final String BUILD_TAG = "v0.1.7";
+public class TgBBModule extends XposedModule {
+    private static final String TAG = "TgBB";
+    private static final String BUILD_TAG = "v0.2.0";
 
-    public TgBubbleBackModule() {
+    public TgBBModule() {
         // 框架按 java_init.list 反射实例化，构造函数里就把实例挂上，
         // 保证 onModuleLoaded 的第一条日志也能走框架日志 API。
         sInstance = this;
@@ -138,7 +138,7 @@ public class TgBubbleBackModule extends XposedModule {
     private static final ThreadLocal<BackCtx> sHandling = new ThreadLocal<>();
 
     /** 模块实例：静态 log() 需要它来走框架侧的日志 API。 */
-    private static volatile TgBubbleBackModule sInstance;
+    private static volatile TgBBModule sInstance;
 
     /** 远程偏好组名与日志开关键：模块 App 侧写入，注入进程侧读取。 */
     private static final String PREFS_NAME = "tgbb";
@@ -157,7 +157,7 @@ public class TgBubbleBackModule extends XposedModule {
         if (cached != null) return cached;
         boolean on = false;
         boolean readOk = false;
-        TgBubbleBackModule inst = sInstance;
+        TgBBModule inst = sInstance;
         if (inst != null) {
             try {
                 on = inst.getRemotePreferences(PREFS_NAME).getBoolean(PREF_LOG, false);
@@ -194,7 +194,7 @@ public class TgBubbleBackModule extends XposedModule {
      */
     private static synchronized void watchLogPref() {
         if (sPrefWatcherRegistered) return;
-        TgBubbleBackModule inst = sInstance;
+        TgBBModule inst = sInstance;
         if (inst == null) return;
         try {
             inst.getRemotePreferences(PREFS_NAME)
@@ -217,7 +217,7 @@ public class TgBubbleBackModule extends XposedModule {
 
     /** 加载/适配诊断日志：不受日志开关控制，始终输出。 */
     private static void logAlways(String msg) {
-        TgBubbleBackModule inst = sInstance;
+        TgBBModule inst = sInstance;
         if (inst != null) {
             try {
                 inst.log(Log.INFO, TAG, msg);

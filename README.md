@@ -16,9 +16,9 @@
 | 项 | 值 |
 | --- | --- |
 | 模块名 / 应用名 | `TgBB`（Telegram Bubble Back 缩写） |
-| 包名 / namespace | `com.ldbsmh.telegrambubbleback` |
-| 入口类 | `com.ldbsmh.telegrambubbleback.TgBubbleBackModule` |
-| 版本 | `0.1.7`（versionCode `8`） |
+| 包名 / namespace | `com.ldbsmh.tgbb` |
+| 入口类 | `com.ldbsmh.tgbb.TgBBModule` |
+| 版本 | `0.2.0`（versionCode `9`） |
 | 仓库 | https://github.com/ldbsmh/TgBB |
 | minSdk / targetSdk / compileSdk | 33 / 37 / 37 |
 | buildToolsVersion | `36.0.0` |
@@ -157,7 +157,7 @@ org.telegram.messenger
 | 侧 | 做什么 |
 | --- | --- |
 | 模块 App（`SettingsActivity`） | 写自己的 `SharedPreferences`：文件名 `tgbb`，键 `log`（boolean） |
-| 注入进程（`TgBubbleBackModule`） | `getRemotePreferences("tgbb").getBoolean("log", false)` 读取 |
+| 注入进程（`TgBBModule`） | `getRemotePreferences("tgbb").getBoolean("log", false)` 读取 |
 
 LSPosed 会把模块 App 的这份 prefs 同步给被注入的 Telegram 进程；注册了
 `OnSharedPreferenceChangeListener`，所以**在模块 App 里一拨开关，Telegram 进程里立刻生效**，不用重启。
@@ -170,7 +170,7 @@ LSPosed 会把模块 App 的这份 prefs 同步给被注入的 Telegram 进程�
 - 极早期（框架尚未 attach，`log()` 会抛 `IllegalStateException`）或实例还没挂上时，自动回落到 `Log.i`，日志不丢；
 - 级别常量用 `android.util.Log` 的数值——libxposed 没有单独定义级别常量。
 
-tag 固定为 **`TgBubbleBack`**，每一步判定都会打日志：
+tag 固定为 **`TgBB`**，每一步判定都会打日志：
 
 ```
 activity / isBubble / depths / root / windowingMode / launchedFromBubble
@@ -229,8 +229,8 @@ TgBB/
 │  ├─ proguard-rules.pro                # 入口类 keep 规则
 │  └─ src/main/
 │     ├─ AndroidManifest.xml            # label/icon/description + 设置页入口
-│     ├─ java/com/ldbsmh/telegrambubbleback/
-│     │  ├─ TgBubbleBackModule.java     # 模块逻辑（约 1000 行）
+│     ├─ java/com/ldbsmh/tgbb/
+│     │  ├─ TgBBModule.java     # 模块逻辑（约 1000 行）
 │     │  └─ SettingsActivity.java       # 设置页：日志开关
 │     ├─ res/values/strings.xml         # 文案
 │     └─ resources/META-INF/xposed/
@@ -242,7 +242,7 @@ TgBB/
 ### 混淆规则要点
 
 ```
--keep class com.ldbsmh.telegrambubbleback.TgBubbleBackModule { *; }
+-keep class com.ldbsmh.tgbb.TgBBModule { *; }
 -keep,allowoptimization,allowaccessmodification,allowshrinking class * extends io.github.libxposed.api.XposedModule {
     public <init>();
 }
@@ -256,7 +256,8 @@ TgBB/
 
 | 版本 | versionCode | 变更 |
 | --- | --- | --- |
-| 0.1.7 | 8 | 当前版本；设置页开关不再被标题栏遮挡、日志开关监听器改弱引用、回调弱引用防泄漏、按包名装 hook、加载/适配诊断日志始终输出 |
+| 0.2.0 | 9 | 当前版本；包名改为 com.ldbsmh.tgbb、类名 TgBBModule、日志 tag 改为 TgBB（破坏性：不能覆盖安装旧版） |
+| 0.1.7 | 8 |设置页开关不再被标题栏遮挡、日志开关监听器改弱引用、回调弱引用防泄漏、按包名装 hook、加载/适配诊断日志始终输出 |
 | 0.1.6 | 7 | 新增日志开关（模块 App 设置页 + 远程偏好同步），日志默认关闭 |
 | 0.1.5 | 6 | 日志改走 libxposed 框架日志 API（XposedInterface.log），早期/未 attach 时回落 Log.i |
 | 0.1.4 | 5 | 诊断增强：appContext 缺失不再静默、onCreate/onDestroy 父类兜底、明确记录锚点缺失后果 |
@@ -273,6 +274,8 @@ TgBB/
 - 按 launcher / bubble 声明兜底依赖 `PackageManager` 能查到该包的 Activity 信息；查不到时只保留已知类名锚点。
 - 页面栈签名候选仅在已知类型零命中时启用；若 Telegram 改了页面栈容器类名，`maxDepth` 判定可能失准，日志里 `via=signature-fallback` 可判别。
 - `windowingMode` / 尺寸判定在个别 OEM 上可能取值异常，日志会打印实际值便于校正。
+- 包名从 `com.ldbsmh.telegrambubbleback` 改为 `com.ldbsmh.tgbb`：**不能覆盖安装旧版**，需先卸载旧模块再装；LSPosed 里要重新勾选作用域（旧包名的记录已失效）。
+- 日志 tag 从 `TgBubbleBack` 改为 `TgBB`：检索日志时用新 tag。
 - 模块 App 只有日志开关，没有「关闭模块」的开关；要停用只能停用模块本身。
 - 日志开关靠 LSPosed 的远程偏好同步；用非 LSPosed 框架或框架不支持远程偏好时读不到，日志恒为关闭。
 - release 未签名，正式分发需要自行配置 keystore。

@@ -1,4 +1,4 @@
-package com.ldbsmh.telegrambubbleback;
+package com.ldbsmh.tgbb;
 
 import android.app.Activity;
 import android.graphics.Typeface;
@@ -26,7 +26,7 @@ import android.widget.TextView;
  */
 public class SettingsActivity extends Activity {
 
-    /** 与 TgBubbleBackModule.PREFS_NAME / PREF_LOG 保持一致。 */
+    /** 与 TgBBModule.PREFS_NAME / PREF_LOG 保持一致。 */
     private static final String PREFS_NAME = "tgbb";
     private static final String PREF_LOG = "log";
 

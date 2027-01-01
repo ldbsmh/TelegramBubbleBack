@@ -4,5 +4,5 @@
     <string name="module_description">Telegram 气泡根页面返回贴边（进程内极简模块，默认开启）</string>
     <string name="settings_desc">Telegram 气泡根页面返回贴边模块。日志默认关闭，仅在排查适配问题时开启。</string>
     <string name="settings_log_label">输出日志</string>
-    <string name="settings_log_hint">开启后判定日志写到 LSPosed 框架日志（tag: TgBubbleBack）；关闭后仅保留加载/适配诊断行。</string>
+    <string name="settings_log_hint">开启后判定日志写到 LSPosed 框架日志（tag: TgBB）；关闭后仅保留加载/适配诊断行。</string>
 </resources>

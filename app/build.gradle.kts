@@ -3,17 +3,17 @@ plugins {
 }
 
 android {
-    namespace = "com.ldbsmh.telegrambubbleback"
+    namespace = "com.ldbsmh.tgbb"
     compileSdk = 37
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "com.ldbsmh.telegrambubbleback"
+        applicationId = "com.ldbsmh.tgbb"
         // 预测性返回回调需 API 33+（动画回调 34+，运行时分流）
         minSdk = 33
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.1.7"
+        versionCode = 9
+        versionName = "0.2.0"
     }
 
     buildTypes {
