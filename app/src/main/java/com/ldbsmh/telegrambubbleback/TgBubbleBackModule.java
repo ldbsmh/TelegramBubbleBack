@@ -73,7 +73,13 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  */
 public class TgBubbleBackModule extends XposedModule {
     private static final String TAG = "TgBubbleBack";
-    private static final String BUILD_TAG = "v0.1.4";
+    private static final String BUILD_TAG = "v0.1.5";
+
+    public TgBubbleBackModule() {
+        // 框架按 java_init.list 反射实例化，构造函数里就把实例挂上，
+        // 保证 onModuleLoaded 的第一条日志也能走框架日志 API。
+        sInstance = this;
+    }
 
     private static final String PKG_WEB = "org.telegram.messenger.web";
     private static final String PKG_MAIN = "org.telegram.messenger";
@@ -121,7 +127,23 @@ public class TgBubbleBackModule extends XposedModule {
 
     private static final ThreadLocal<BackCtx> sHandling = new ThreadLocal<>();
 
+    /** 模块实例：静态 log() 需要它来走框架侧的日志 API。 */
+    private static volatile TgBubbleBackModule sInstance;
+
+    /**
+     * 日志走 libxposed 框架的 log()（LSPosed 侧可见），不再用 android.util.Log。
+     * 框架日志级别常量直接用 android.util.Log 的数值（libxposed 未单独定义）。
+     */
     private static void log(String msg) {
+        TgBubbleBackModule inst = sInstance;
+        if (inst != null) {
+            try {
+                inst.log(Log.INFO, TAG, msg);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        // 极早期（实例还没挂上）兜底，避免日志丢失。
         Log.i(TAG, msg);
     }
 

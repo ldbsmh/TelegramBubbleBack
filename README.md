@@ -18,7 +18,7 @@
 | 模块名 / 应用名 | `TelegramBubbleBack` |
 | 包名 / namespace | `com.ldbsmh.telegrambubbleback` |
 | 入口类 | `com.ldbsmh.telegrambubbleback.TgBubbleBackModule` |
-| 版本 | `0.1.4`（versionCode `5`） |
+| 版本 | `0.1.5`（versionCode `6`） |
 | minSdk / targetSdk / compileSdk | 33 / 37 / 37 |
 | buildToolsVersion | `36.0.0` |
 | Java 语言级别 | 17 |
@@ -148,6 +148,12 @@ org.telegram.messenger
 
 ## 5. 日志判据
 
+日志走 **libxposed 框架的日志 API**（`XposedInterface.log(level, tag, msg)`，LSPosed 侧可见），不是 `android.util.Log`：
+
+- 模块实例在构造函数里挂到静态引用上，`onModuleLoaded` 的第一条日志就能走框架；
+- 极早期（框架尚未 attach，`log()` 会抛 `IllegalStateException`）或实例还没挂上时，自动回落到 `Log.i`，日志不丢；
+- 级别常量用 `android.util.Log` 的数值——libxposed 没有单独定义级别常量。
+
 tag 固定为 **`TgBubbleBack`**，每一步判定都会打日志：
 
 ```
@@ -232,7 +238,8 @@ TelegramBubbleBack/
 
 | 版本 | versionCode | 变更 |
 | --- | --- | --- |
-| 0.1.4 | 5 | 当前版本；诊断增强：appContext 缺失不再静默、onCreate/onDestroy 父类兜底、明确记录锚点缺失后果 |
+| 0.1.5 | 6 | 当前版本；日志改走 libxposed 框架日志 API（XposedInterface.log），早期/未 attach 时回落 Log.i |
+| 0.1.4 | 5 | 诊断增强：appContext 缺失不再静默、onCreate/onDestroy 父类兜底、明确记录锚点缺失后果 |
 | 0.1.3 | 4 | DEX 自适应：目标 Activity 按 Manifest launcher / bubble 声明兜底、页面栈优先已知类型（签名仅零命中时启用）、气泡 Activity 按类名特征认、挂钩目标容错 |
 | 0.1.2 | 3 | 补充小窗尺寸作为气泡信号，`BUILD_TAG` 同步 |
 | 0.1.1 | 2 | 修复气泡判定顺序：不再用 `windowingMode=FULLSCREEN` 一票否决气泡信号 |

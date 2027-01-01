@@ -12,8 +12,8 @@ android {
         // 预测性返回回调需 API 33+（动画回调 34+，运行时分流）
         minSdk = 33
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.1.5"
     }
 
     buildTypes {
