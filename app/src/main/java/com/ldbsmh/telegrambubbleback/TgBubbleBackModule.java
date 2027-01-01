@@ -73,7 +73,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  */
 public class TgBubbleBackModule extends XposedModule {
     private static final String TAG = "TgBubbleBack";
-    private static final String BUILD_TAG = "v0.1.3";
+    private static final String BUILD_TAG = "v0.1.4";
 
     private static final String PKG_WEB = "org.telegram.messenger.web";
     private static final String PKG_MAIN = "org.telegram.messenger";
@@ -231,15 +231,26 @@ public class TgBubbleBackModule extends XposedModule {
     }
 
     /** 取应用 Context 用于查 PackageManager；拿不到返回 null，调用方自动降级。 */
+    private static volatile boolean sAppContextWarned;
+
     private static android.content.Context appContext() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             Method cur = at.getMethod("currentApplication");
             Object app = cur.invoke(null);
             if (app instanceof android.content.Context) return (android.content.Context) app;
-        } catch (Throwable ignored) {
+            warnAppContextOnce("currentApplication returned null");
+        } catch (Throwable t) {
+            warnAppContextOnce(String.valueOf(t));
         }
         return null;
+    }
+
+    /** 拿不到 Context 只提示一次，避免每次解析都刷日志。 */
+    private static void warnAppContextOnce(String reason) {
+        if (sAppContextWarned) return;
+        sAppContextWarned = true;
+        log("appContext unavailable: " + reason + " (manifest fallback disabled)");
     }
 
     private static List<String> launcherActivities(String pkg) {
@@ -284,33 +295,79 @@ public class TgBubbleBackModule extends XposedModule {
     }
 
     private void hookActivityClass(Class<?> cls) throws Throwable {
-        // onCreate 是必需锚点：拿不到就无法注册回调，整类跳过。
-        Method onCreate = cls.getDeclaredMethod("onCreate", Bundle.class);
+        // onCreate 是必需锚点：拿不到就无法注册回调。
+        // 子类没覆写时不行——那说明它没自有 onCreate，仍可从父类方法挂钩。
+        Method onCreate;
+        boolean onCreateFromSuper = false;
+        try {
+            onCreate = cls.getDeclaredMethod("onCreate", Bundle.class);
+        } catch (Throwable t) {
+            try {
+                onCreate = Activity.class.getDeclaredMethod("onCreate", Bundle.class);
+                onCreateFromSuper = true;
+            } catch (Throwable t2) {
+                // 明确记下锚点缺失与后续影响，便于改名场景定位（该类完全不接管）。
+                log("onCreate anchor missing: class=" + cls.getName()
+                        + " err=" + t + " consequence=class-not-hooked");
+                throw t;
+            }
+            log("onCreate anchor via superclass: class=" + cls.getName()
+                    + " method=" + onCreate.getDeclaringClass().getName());
+        }
         onCreate.setAccessible(true);
-        hook(onCreate).intercept(chain -> {
-            Object result = chain.proceed();
-            Activity a = (Activity) chain.getThisObject();
-            try {
-                registerOurCallback(a);
-            } catch (Throwable t) {
-                log("register callback failed: activity=" + a.getClass().getSimpleName() + " err=" + t);
-            }
-            try {
-                hookTgOwnCallback(a);
-            } catch (Throwable t) {
-                log("hook tg callback failed: activity=" + a.getClass().getSimpleName() + " err=" + t);
-            }
-            return result;
-        });
+        final boolean onCreateSuper = onCreateFromSuper;
+        if (sHookedMethods.contains(onCreate)) {
+            log("onCreate already hooked: " + onCreate.getDeclaringClass().getName());
+        } else {
+            hook(onCreate).intercept(chain -> {
+                Object result = chain.proceed();
+                Object self = chain.getThisObject();
+                if (!(self instanceof Activity)) return result;
+                Activity a = (Activity) self;
+                if (onCreateSuper && !isTargetActivity(a)) {
+                    // 挂在 Activity 父类上时，所有 Activity 的 onCreate 都会进来，
+                    // 只处理目标类，别去给别的 Activity 注册回调。
+                    return result;
+                }
+                try {
+                    registerOurCallback(a);
+                } catch (Throwable t) {
+                    log("register callback failed: activity=" + a.getClass().getSimpleName() + " err=" + t);
+                }
+                try {
+                    hookTgOwnCallback(a);
+                } catch (Throwable t) {
+                    log("hook tg callback failed: activity=" + a.getClass().getSimpleName() + " err=" + t);
+                }
+                return result;
+            });
+            sHookedMethods.add(onCreate);
+        }
 
         try {
-            Method onDestroy = cls.getDeclaredMethod("onDestroy");
+            Method onDestroy;
+            boolean onDestroyFromSuper = false;
+            try {
+                onDestroy = cls.getDeclaredMethod("onDestroy");
+            } catch (Throwable t) {
+                onDestroy = Activity.class.getDeclaredMethod("onDestroy");
+                onDestroyFromSuper = true;
+                log("onDestroy via superclass: class=" + cls.getName());
+            }
             onDestroy.setAccessible(true);
-            hook(onDestroy).intercept(chain -> {
-                Activity a = (Activity) chain.getThisObject();
-                unregisterOurCallback(a);
-                return chain.proceed();
-            });
+            if (sHookedMethods.contains(onDestroy)) {
+                log("onDestroy already hooked: " + onDestroy.getDeclaringClass().getName());
+            } else {
+                final boolean destroySuper = onDestroyFromSuper;
+                hook(onDestroy).intercept(chain -> {
+                    Activity a = (Activity) chain.getThisObject();
+                    if (!destroySuper || isTargetActivity(a)) {
+                        unregisterOurCallback(a);
+                    }
+                    return chain.proceed();
+                });
+                sHookedMethods.add(onDestroy);
+            }
         } catch (Throwable t) {
             log("hook onDestroy failed (optional): " + cls.getName() + " err=" + t);
         }

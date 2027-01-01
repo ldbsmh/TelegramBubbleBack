@@ -18,7 +18,7 @@
 | 模块名 / 应用名 | `TelegramBubbleBack` |
 | 包名 / namespace | `com.ldbsmh.telegrambubbleback` |
 | 入口类 | `com.ldbsmh.telegrambubbleback.TgBubbleBackModule` |
-| 版本 | `0.1.3`（versionCode `4`） |
+| 版本 | `0.1.4`（versionCode `5`） |
 | minSdk / targetSdk / compileSdk | 33 / 37 / 37 |
 | buildToolsVersion | `36.0.0` |
 | Java 语言级别 | 17 |
@@ -109,7 +109,7 @@ org.telegram.messenger
 
 ---
 
-## 4. DEX 自适应（0.1.3）
+## 4. DEX 自适应
 
 核心思路：**不写死混淆名，运行时按特征找**。混淆每版都变的是类名 / 字段名 / 方法名；不变的是结构特征。
 
@@ -138,6 +138,11 @@ org.telegram.messenger
 
 - **按类缓存**：候选字段表和方法解析结果都按 Activity 类缓存（未命中缓存哨兵），每次按键不再重复扫反射；
 - **值类型排除**：`java.*` / `android.*` / `kotlin.*` / 字符串等类型不参与「按签名挑方法」，避免把普通字段误当页面栈持有者。
+
+诊断（0.1.4）：
+
+- `appContext unavailable: ... (manifest fallback disabled)` —— 拿不到 Context 时不再静默，只在首次提示一次（避免刷日志），说明 manifest 兜底已失效；
+- `onCreate anchor missing: class=... consequence=class-not-hooked` —— `onCreate` 找不到时明确记录后果；子类没覆写时会退回 `Activity` 父类挂钩（`onCreate anchor via superclass`），`onDestroy` 同理。
 
 ---
 
@@ -203,7 +208,7 @@ TelegramBubbleBack/
 │  └─ src/main/
 │     ├─ AndroidManifest.xml            # 仅 label/icon/description
 │     ├─ java/com/ldbsmh/telegrambubbleback/
-│     │  └─ TgBubbleBackModule.java     # 全部逻辑（约 945 行）
+│     │  └─ TgBubbleBackModule.java     # 全部逻辑（约 1000 行）
 │     └─ resources/META-INF/xposed/
 │        ├─ module.prop                 # minApi/targetApi=102, staticScope
 │        ├─ java_init.list              # 入口类
@@ -227,7 +232,8 @@ TelegramBubbleBack/
 
 | 版本 | versionCode | 变更 |
 | --- | --- | --- |
-| 0.1.3 | 4 | 当前版本；DEX 自适应：目标 Activity 按 Manifest launcher / bubble 声明兜底、页面栈优先已知类型（签名仅零命中时启用）、气泡 Activity 按类名特征认、挂钩目标容错 |
+| 0.1.4 | 5 | 当前版本；诊断增强：appContext 缺失不再静默、onCreate/onDestroy 父类兜底、明确记录锚点缺失后果 |
+| 0.1.3 | 4 | DEX 自适应：目标 Activity 按 Manifest launcher / bubble 声明兜底、页面栈优先已知类型（签名仅零命中时启用）、气泡 Activity 按类名特征认、挂钩目标容错 |
 | 0.1.2 | 3 | 补充小窗尺寸作为气泡信号，`BUILD_TAG` 同步 |
 | 0.1.1 | 2 | 修复气泡判定顺序：不再用 `windowingMode=FULLSCREEN` 一票否决气泡信号 |
 | 0.1.0 | 1 | 初始版本：三层接管 + 日志判据 |
