@@ -1,1 +1,208 @@
 # TelegramBubbleBack
+
+极简 **LSPosed / libxposed 现代 API** 模块，只作用于 Telegram 进程。
+
+作用只有一件事：**在气泡模式下，根页面按返回时贴边收起（`moveTaskToBack(true)`），而不是 finish 退出。**
+
+- 非根页面：完全放行 Telegram 原生逐层返回。
+- 全屏形态：放行原生退出（包括气泡展开成全屏的场景）。
+- 默认开启，**没有设置界面**，没有 Intent / Broadcast / SharedPreferences 读写。
+- 无网络权限，无第三方依赖，只编译期依赖 `io.github.libxposed:api`。
+
+---
+
+## 1. 项目信息
+
+| 项 | 值 |
+| --- | --- |
+| 模块名 / 应用名 | `TelegramBubbleBack` |
+| 包名 / namespace | `com.ldbsmh.telegrambubbleback` |
+| 入口类 | `com.ldbsmh.telegrambubbleback.TgBubbleBackModule` |
+| 版本 | `0.1.2`（versionCode `3`） |
+| minSdk / targetSdk / compileSdk | 33 / 37 / 37 |
+| buildToolsVersion | `36.0.0` |
+| Java 语言级别 | 17 |
+| AGP / Gradle | `9.2.1` / `9.4.1` |
+| libxposed api | `101.0.0`（`compileOnly`） |
+| Xposed 框架版本声明 | `minApiVersion=102`、`targetApiVersion=102` |
+| 静态作用域 | `staticScope=true` |
+
+### 作用域（`app/src/main/resources/META-INF/xposed/scope.list`）
+
+```
+org.telegram.messenger.web
+org.telegram.messenger
+```
+
+两条都声明为静态作用域（`module.prop` 中 `staticScope=true`），模块不会被注入到其他进程。
+
+`java_init.list` 指向入口类；`autoHotReload=true` 允许热重载。
+
+---
+
+## 2. 设计依据（Telegram 13.4.6，`org.telegram.messenger.web`，classes2.dex 静态解析）
+
+这些是对 Telegram 真实行为的前置观察，模块的接管方案依赖它们：
+
+1. `org.telegram.ui.BubbleActivity#onBackPressed`
+   - 页面栈 `size == 1` 时直接 `super.onBackPressed()` 退出；
+   - 多层时走 `ActionBarLayout#F()` 逐层回退；
+   - **BubbleActivity 自己没有注册预测性返回回调**。
+
+2. `org.telegram.ui.LaunchActivity`
+   - `onCreate` 末尾以 `PRIORITY_DEFAULT(0)` 向 `getOnBackInvokedDispatcher()` 注册自有回调；
+     - SDK >= 34：`OnBackAnimationCallback`，包含 `started / progressed / cancelled` 滑动动画；
+     - SDK 33：普通 `OnBackInvokedCallback`；
+   - `onDestroy` 时注销；
+   - 其回调最终仍走 `onBackPressed()` / `ActionBarLayout#F()`，根页面经 delegate **同步调用 `finish()`**。
+
+3. 应用 manifest 中 `enableOnBackInvokedCallback=true`。
+   `BubbleActivity` 为 `documentLaunchMode=intoExisting`、`resizeableActivity=true`。
+
+4. 页面栈来源
+   - Activity 字段中类型为 `org.telegram.ui.ActionBar.ActionBarLayout` 者，调**未混淆**的 `getFragmentStack()` 取堆栈大小；
+   - `BubbleActivity` 有 1 个 layout；`LaunchActivity` 有 3 个（主栏 / 平板副栏等）；
+   - 根页面判定：**各栈合计 <= 1 层**；找不到 layout 时保守放行原生返回。
+
+---
+
+## 3. 接管方式：三层互为兜底
+
+任一层命中即不再重复处理，三层之间靠状态标记去重。
+
+### 第 1 层：注册自己的高优先级预测性返回回调
+
+`onCreate` 之后，以 `PRIORITY_OVERLAY(1)` 注册本模块的回调：
+
+- `started / progressed / cancelled` 转发给 Telegram 自有回调 —— **保留滑动动画，取消时不贴边**；
+- `invoked` 时判定：
+  - `BubbleActivity` + 根页面 + 气泡模式 → 直接 `moveTaskToBack(true)`；
+  - 其余 → 转发原生路径，并置 `handlingBack` 标记。
+
+### 第 2 层：hook Telegram 自有回调类的 `onBackInvoked`
+
+用**字段扫描反射**发现 Telegram 的回调类，不依赖混淆类名。
+
+目的：如果系统没采纳 `PRIORITY_OVERLAY`、原生回调被系统直接调用，这一层仍能把 `handlingBack` 置上，让第 3 层接手。
+
+### 第 3 层：hook `onBackPressed` 与 `Activity#finish`
+
+- 对象：两个 Activity 的 `onBackPressed`（非预测路径 / 硬件返回），以及 `Activity#finish`（按类名过滤）；
+- 条件：`handlingBack` 期间 + 气泡模式 + 根页面；
+- 动作：把 `finish()` **转换为 `moveTaskToBack(true)`**，不 finish。
+
+这样做的关键收益是：`LaunchActivity` 的浮层、抽屉、搜索等原生优先处理全部保留，**只有原生确实决定退出时才贴边**。
+
+### 气泡模式判定
+
+优先级从高到低：
+
+1. `Activity#isLaunchedFromBubble()`（反射）作为主判据；
+2. `BubbleActivity` 类本身；
+3. `windowingMode == WINDOWING_MODE_PINNED(2)` 或 `FREEFORM(5)`。
+
+同时，`windowingMode == FULLSCREEN(1)` 时**一律视为全屏放行**——包含气泡展开成全屏的情况。
+
+> 注意：`0.1.1` 修正过一处判定顺序问题。气泡任务内 Activity 的 `windowingMode` 很可能就是 `PINNED`，早期版本用 FULLSCREEN 做第一分支一票否决，导致 `isLaunchedFromBubble` / `BubbleActivity` 判定永远进不去。现版本先看气泡信号，再看 windowingMode。
+
+补充信号：小窗尺寸本身也被当作气泡证据（`isLaunchedFromBubble` 大概率 false、非 BubbleActivity、windowingMode 未知的个别机型上，气泡信号可能全无）。
+
+---
+
+## 4. 日志判据
+
+tag 固定为 **`TgBubbleBack`**，每一步判定都会打日志：
+
+```
+activity / isBubble / depths / root / windowingMode / launchedFromBubble
+action=moveTaskToBack | action=pass
+```
+
+另外还会打印：
+
+- 回调注册（含 `priority=1`、`sdk`）；
+- 回调转发（`action=pass(cancelled, no moveTaskToBack)` 等）；
+- `finish` 转换 / 放行；
+- 取消事件。
+
+拿到日志后，可以反推实际走的是三层中的哪一层——这也是当前最重要的验证手段。
+
+---
+
+## 5. 当前未实证项（待真机确认）
+
+| # | 假设 | 风险与兜底 |
+| --- | --- | --- |
+| 1 | `moveTaskToBack(true)` 在气泡任务上等价于「贴边收起」 | **核心假设**，无兜底，必须真机确认 |
+| 2 | `PRIORITY_OVERLAY` 对普通应用回调会被系统采纳 | 有第 2/3 层兜底，日志可判别实际走哪层 |
+| 3 | `windowingMode` 在气泡收起 / 展开态的实际取值 | 日志打印，用于校正判定 |
+| 4 | 根页面判定在平板双栏、副栏有页面时的可靠性 | 合计 <= 1 的保守判定；副栏有页时放行原生 |
+
+---
+
+## 6. 构建
+
+```sh
+./gradlew assembleDebug
+```
+
+- **debug**：默认 debug keystore 签名，可直接安装验证（非正式签名）。
+- **release**：`minify + shrinkResources`，未配置签名凭据，**产物为未签名 APK，不能直接安装**。
+- `lint`：`abortOnError = false`、`checkReleaseBuilds = false`。
+
+CI（`.github/workflows/build.yml`）在 `push` 到 `main`、PR、手动触发时运行：
+Temurin JDK 21 → Gradle 9.4.1 → `gradle --no-daemon assembleDebug` → 上传 `TelegramBubbleBack-debug` artifact。
+
+---
+
+## 7. 目录结构
+
+```
+TelegramBubbleBack/
+├─ .github/workflows/build.yml          # CI：assembleDebug + 上传 APK
+├─ build.gradle.kts                     # 根构建脚本（仅声明插件）
+├─ settings.gradle.kts                  # 仓库配置、模块 include
+├─ gradle/libs.versions.toml             # 版本目录
+├─ gradle.properties
+├─ gradlew / gradlew.bat / gradle/wrapper/
+├─ app/
+│  ├─ build.gradle.kts                  # 应用配置
+│  ├─ proguard-rules.pro                # 入口类 keep 规则
+│  └─ src/main/
+│     ├─ AndroidManifest.xml            # 仅 label/icon/description
+│     ├─ java/com/ldbsmh/telegrambubbleback/
+│     │  └─ TgBubbleBackModule.java     # 全部逻辑（约 635 行）
+│     └─ resources/META-INF/xposed/
+│        ├─ module.prop                 # minApi/targetApi=102, staticScope
+│        ├─ java_init.list              # 入口类
+│        └─ scope.list                  # Telegram 两个包名
+```
+
+### 混淆规则要点
+
+```
+-keep class com.ldbsmh.telegrambubbleback.TgBubbleBackModule { *; }
+-keep,allowoptimization,allowaccessmodification,allowshrinking class * extends io.github.libxposed.api.XposedModule {
+    public <init>();
+}
+```
+
+入口类不能改名——LSPosed 按 `java_init.list` 里的全限定类名反射加载。
+
+---
+
+## 8. 版本记录
+
+| 版本 | versionCode | 变更 |
+| --- | --- | --- |
+| 0.1.2 | 3 | 当前版本；补充小窗尺寸作为气泡信号，`BUILD_TAG` 同步 |
+| 0.1.1 | 2 | 修复气泡判定顺序：不再用 `windowingMode=FULLSCREEN` 一票否决气泡信号 |
+| 0.1.0 | 1 | 初始版本：三层接管 + 日志判据 |
+
+---
+
+## 9. 已知限制
+
+- 只针对 Telegram `13.4.6` 的类结构做过静态解析；Telegram 升级后类名或字段变化会让第 2 层的反射发现与页面栈判定同时失效，表现是**退回原生行为**（放行），不会崩溃。
+- 无设置界面，行为不可运行时开关；要关闭只能停用模块。
+- release 未签名，正式分发需要自行配置 keystore。

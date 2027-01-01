@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TelegramBubbleBack</string>
+    <string name="module_description">Telegram 气泡根页面返回贴边（进程内极简模块，默认开启，无设置界面）</string>
+</resources>
