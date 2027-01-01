@@ -6,7 +6,7 @@
 
 - 非根页面：完全放行 Telegram 原生逐层返回。
 - 全屏形态：放行原生退出（包括气泡展开成全屏的场景）。
-- 默认开启，**没有设置界面**，没有 Intent / Broadcast / SharedPreferences 读写。
+- 行为默认开启、不可运行时开关；模块 App 只有一个**日志开关**（默认关，排查适配问题时才打开）。
 - 无网络权限，无第三方依赖，只编译期依赖 `io.github.libxposed:api`。
 
 ---
@@ -18,7 +18,7 @@
 | 模块名 / 应用名 | `TelegramBubbleBack` |
 | 包名 / namespace | `com.ldbsmh.telegrambubbleback` |
 | 入口类 | `com.ldbsmh.telegrambubbleback.TgBubbleBackModule` |
-| 版本 | `0.1.5`（versionCode `6`） |
+| 版本 | `0.1.6`（versionCode `7`） |
 | minSdk / targetSdk / compileSdk | 33 / 37 / 37 |
 | buildToolsVersion | `36.0.0` |
 | Java 语言级别 | 17 |
@@ -146,7 +146,22 @@ org.telegram.messenger
 
 ---
 
-## 5. 日志判据
+## 5. 日志判据与日志开关
+
+**日志默认关闭。** 开关在模块 App 里：打开 TelegramBubbleBack App，拨「输出日志」。
+开关为关时**完全不输出任何日志**（`log()` 直接返回）；为开时才写到框架日志。
+
+开关怎么传过去：
+
+| 侧 | 做什么 |
+| --- | --- |
+| 模块 App（`SettingsActivity`） | 写自己的 `SharedPreferences`：文件名 `tgbb`，键 `log`（boolean） |
+| 注入进程（`TgBubbleBackModule`） | `getRemotePreferences("tgbb").getBoolean("log", false)` 读取 |
+
+LSPosed 会把模块 App 的这份 prefs 同步给被注入的 Telegram 进程；注册了
+`OnSharedPreferenceChangeListener`，所以**在模块 App 里一拨开关，Telegram 进程里立刻生效**，不用重启。
+读不到（框架没 attach、模块 App 没装、prefs 不存在）一律按**关闭**处理；读取失败不缓存，
+避免把「读不到」误当成「关了」并且再也不刷新。
 
 日志走 **libxposed 框架的日志 API**（`XposedInterface.log(level, tag, msg)`，LSPosed 侧可见），不是 `android.util.Log`：
 
@@ -212,9 +227,11 @@ TelegramBubbleBack/
 │  ├─ build.gradle.kts                  # 应用配置
 │  ├─ proguard-rules.pro                # 入口类 keep 规则
 │  └─ src/main/
-│     ├─ AndroidManifest.xml            # 仅 label/icon/description
+│     ├─ AndroidManifest.xml            # label/icon/description + 设置页入口
 │     ├─ java/com/ldbsmh/telegrambubbleback/
-│     │  └─ TgBubbleBackModule.java     # 全部逻辑（约 1000 行）
+│     │  ├─ TgBubbleBackModule.java     # 模块逻辑（约 1000 行）
+│     │  └─ SettingsActivity.java       # 设置页：日志开关
+│     ├─ res/values/strings.xml         # 文案
 │     └─ resources/META-INF/xposed/
 │        ├─ module.prop                 # minApi/targetApi=102, staticScope
 │        ├─ java_init.list              # 入口类
@@ -238,7 +255,8 @@ TelegramBubbleBack/
 
 | 版本 | versionCode | 变更 |
 | --- | --- | --- |
-| 0.1.5 | 6 | 当前版本；日志改走 libxposed 框架日志 API（XposedInterface.log），早期/未 attach 时回落 Log.i |
+| 0.1.6 | 7 | 当前版本；新增日志开关（模块 App 设置页 + 远程偏好同步），日志默认关闭 |
+| 0.1.5 | 6 | 日志改走 libxposed 框架日志 API（XposedInterface.log），早期/未 attach 时回落 Log.i |
 | 0.1.4 | 5 | 诊断增强：appContext 缺失不再静默、onCreate/onDestroy 父类兜底、明确记录锚点缺失后果 |
 | 0.1.3 | 4 | DEX 自适应：目标 Activity 按 Manifest launcher / bubble 声明兜底、页面栈优先已知类型（签名仅零命中时启用）、气泡 Activity 按类名特征认、挂钩目标容错 |
 | 0.1.2 | 3 | 补充小窗尺寸作为气泡信号，`BUILD_TAG` 同步 |
@@ -253,5 +271,6 @@ TelegramBubbleBack/
 - 按 launcher / bubble 声明兜底依赖 `PackageManager` 能查到该包的 Activity 信息；查不到时只保留已知类名锚点。
 - 页面栈签名候选仅在已知类型零命中时启用；若 Telegram 改了页面栈容器类名，`maxDepth` 判定可能失准，日志里 `via=signature-fallback` 可判别。
 - `windowingMode` / 尺寸判定在个别 OEM 上可能取值异常，日志会打印实际值便于校正。
-- 无设置界面，行为不可运行时开关；要关闭只能停用模块。
+- 模块 App 只有日志开关，没有「关闭模块」的开关；要停用只能停用模块本身。
+- 日志开关靠 LSPosed 的远程偏好同步；用非 LSPosed 框架或框架不支持远程偏好时读不到，日志恒为关闭。
 - release 未签名，正式分发需要自行配置 keystore。

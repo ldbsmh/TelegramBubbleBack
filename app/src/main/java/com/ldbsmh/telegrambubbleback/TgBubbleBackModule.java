@@ -73,7 +73,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  */
 public class TgBubbleBackModule extends XposedModule {
     private static final String TAG = "TgBubbleBack";
-    private static final String BUILD_TAG = "v0.1.5";
+    private static final String BUILD_TAG = "v0.1.6";
 
     public TgBubbleBackModule() {
         // 框架按 java_init.list 反射实例化，构造函数里就把实例挂上，
@@ -130,11 +130,67 @@ public class TgBubbleBackModule extends XposedModule {
     /** 模块实例：静态 log() 需要它来走框架侧的日志 API。 */
     private static volatile TgBubbleBackModule sInstance;
 
+    /** 远程偏好组名与日志开关键：模块 App 侧写入，注入进程侧读取。 */
+    private static final String PREFS_NAME = "tgbb";
+    private static final String PREF_LOG = "log";
+
+    /** 日志开关缓存：null = 还没读（未知），TRUE/FALSE = 已读到的值。 */
+    private static volatile Boolean sLogEnabled;
+
+    /**
+     * 读取日志开关。远程偏好由 LSPosed 从模块 App 同步过来；
+     * 读不到（框架未 attach、App 没装、prefs 不存在）一律按关闭处理。
+     * 结果缓存，避免每条日志都查一次 SharedPreferences。
+     */
+    private static boolean logEnabled() {
+        Boolean cached = sLogEnabled;
+        if (cached != null) return cached;
+        boolean on = false;
+        boolean readOk = false;
+        TgBubbleBackModule inst = sInstance;
+        if (inst != null) {
+            try {
+                on = inst.getRemotePreferences(PREFS_NAME).getBoolean(PREF_LOG, false);
+                readOk = true;
+            } catch (Throwable ignored) {
+                // 框架未 attach / prefs 不可用
+            }
+        }
+        // 只有真的读到值才缓存；读不到（早期 attach 之前）不缓存，
+        // 否则会把「读不到」误当成「关闭」并且再也不刷新。
+        if (readOk) sLogEnabled = on;
+        return on;
+    }
+
+    private static volatile boolean sPrefWatcherRegistered;
+
+    /**
+     * 注册偏好变更监听：模块 App 里改开关后，注入进程侧能立刻生效，
+     * 不必等重启 Telegram。注册失败（框架不支持/已注册）静默忽略。
+     */
+    private static void watchLogPref() {
+        if (sPrefWatcherRegistered) return;
+        TgBubbleBackModule inst = sInstance;
+        if (inst == null) return;
+        try {
+            inst.getRemotePreferences(PREFS_NAME).registerOnSharedPreferenceChangeListener(
+                    (prefs, key) -> {
+                        if (PREF_LOG.equals(key)) {
+                            sLogEnabled = prefs.getBoolean(PREF_LOG, false);
+                        }
+                    });
+            sPrefWatcherRegistered = true;
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * 日志走 libxposed 框架的 log()（LSPosed 侧可见），不再用 android.util.Log。
+     * 开关关闭时完全不输出任何日志。
      * 框架日志级别常量直接用 android.util.Log 的数值（libxposed 未单独定义）。
      */
     private static void log(String msg) {
+        if (!logEnabled()) return;
         TgBubbleBackModule inst = sInstance;
         if (inst != null) {
             try {
@@ -160,6 +216,7 @@ public class TgBubbleBackModule extends XposedModule {
         if (!PKG_WEB.equals(pkg) && !PKG_MAIN.equals(pkg)) return;
         if (sHooked) return;
         sHooked = true;
+        watchLogPref();
         ClassLoader cl = param.getDefaultClassLoader();
         log("package loaded: pkg=" + pkg + " first=" + param.isFirstPackage());
         List<Class<?>> targets = resolveTargetClasses(cl, pkg);
