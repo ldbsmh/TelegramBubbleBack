@@ -18,7 +18,7 @@
 | 模块名 / 应用名 | `TelegramBubbleBack` |
 | 包名 / namespace | `com.ldbsmh.telegrambubbleback` |
 | 入口类 | `com.ldbsmh.telegrambubbleback.TgBubbleBackModule` |
-| 版本 | `0.1.2`（versionCode `3`） |
+| 版本 | `0.1.3`（versionCode `4`） |
 | minSdk / targetSdk / compileSdk | 33 / 37 / 37 |
 | buildToolsVersion | `36.0.0` |
 | Java 语言级别 | 17 |
@@ -116,17 +116,23 @@ org.telegram.messenger
 | 定位方式 | 本模块的用法 |
 | --- | --- |
 | **按类型找字段** | 页面栈持有者、Telegram 自有回调对象，都扫 Activity 字段按类型 / 接口认定，不记字段名 |
-| **按签名找方法** | 页面栈深度优先用未混淆的 `getFragmentStack()`；找不到就挑「无参、返回 List」的方法，结果按类缓存 |
-| **按 Manifest 锚** | 目标 Activity 类名变了，用 `PackageManager` 查该包 `LAUNCHER` 入口 Activity 兜底（Manifest 声明的名字跨版本稳定） |
+| **按签名找方法** | 页面栈深度优先用未混淆的 `getFragmentStack()`；找不到才挑「无参、返回 List 且名字带 stack」的方法，结果按类缓存 |
+| **按 Manifest 锚** | 目标 Activity 类名变了，用 `PackageManager` 查该包 `LAUNCHER` 入口 Activity；气泡 Activity 则查 manifest 里类名含 `Bubble` 的 Activity |
 | **按结构特征认气泡** | Activity 类名含 `Bubble` 即按气泡 Activity 处理 |
+
+**候选范围是收紧的**（0.1.3 审阅修正）：
+
+- 已知类型 `ActionBarLayout` 命中时**只用已知类型**，签名候选仅在已知类型**零命中**时才启用。否则任何「有无参返回 List 方法」的字段都会成候选，误纳的候选 List size>1 会抬高 `maxDepth`，根页面被判成非根，返回直接退出——把 0.1.2 已验证的行为破掉。
+- 签名方法只认名字带 `stack` 的：随便一个无参返回 List 的方法可能有副作用，不能当栈读取来调。
+- 真机核对：看 `stack holder fields: ... via=known count=N`，`count` 明显大于 3 就是误纳。
 
 实际只剩三处版本敏感，且都有稳定锚点：
 
-1. `LaunchActivity` / `BubbleActivity` 类名 —— Manifest 锚定，且可用 launcher 兜底；
+1. `LaunchActivity` / `BubbleActivity` 类名 —— Manifest 锚定，launcher / manifest 声明兜底；
 2. `ActionBarLayout` 类名与 `getFragmentStack` —— 方法未混淆，且可按签名找；
 3. 页面栈深度语义 —— 结构真变了才会失效。
 
-因此 `13.4.6` 是**验证基线，不是只能跑这一版**。另外，`onBackPressed` 如果子类没覆写，会回落到 `Activity` 父类上挂钩；`onDestroy` / `onBackPressed` 挂钩失败只记日志，不影响整类接管。
+因此 `13.4.6` 是**验证基线，不是只能跑这一版**。另外，`onBackPressed` 如果子类没覆写，会回落到 `Activity` 父类上挂钩（父类钩子会按 `isTargetActivity` 过滤，别的 Activity 不会进判定，且同一个父类方法只 hook 一次）；`onDestroy` / `onBackPressed` 挂钩失败只记日志，不影响整类接管。
 
 实现上还有两点防护：
 
@@ -197,7 +203,7 @@ TelegramBubbleBack/
 │  └─ src/main/
 │     ├─ AndroidManifest.xml            # 仅 label/icon/description
 │     ├─ java/com/ldbsmh/telegrambubbleback/
-│     │  └─ TgBubbleBackModule.java     # 全部逻辑（约 790 行）
+│     │  └─ TgBubbleBackModule.java     # 全部逻辑（约 945 行）
 │     └─ resources/META-INF/xposed/
 │        ├─ module.prop                 # minApi/targetApi=102, staticScope
 │        ├─ java_init.list              # 入口类
@@ -221,7 +227,7 @@ TelegramBubbleBack/
 
 | 版本 | versionCode | 变更 |
 | --- | --- | --- |
-| 0.1.3 | 4 | 当前版本；DEX 自适应：目标 Activity 按 Manifest launcher 兜底、页面栈按签名找方法、气泡 Activity 按类名特征认、挂钩目标容错 |
+| 0.1.3 | 4 | 当前版本；DEX 自适应：目标 Activity 按 Manifest launcher / bubble 声明兜底、页面栈优先已知类型（签名仅零命中时启用）、气泡 Activity 按类名特征认、挂钩目标容错 |
 | 0.1.2 | 3 | 补充小窗尺寸作为气泡信号，`BUILD_TAG` 同步 |
 | 0.1.1 | 2 | 修复气泡判定顺序：不再用 `windowingMode=FULLSCREEN` 一票否决气泡信号 |
 | 0.1.0 | 1 | 初始版本：三层接管 + 日志判据 |
@@ -231,7 +237,8 @@ TelegramBubbleBack/
 ## 10. 已知限制
 
 - 结构特征读取依赖 Telegram 的类结构；即使类名、字段名、方法名变化，也会按类型 / 签名 / Manifest 锚点重新定位，实在找不到时**退回原生行为**（放行），不会崩溃。
-- 按 launcher 兜底依赖 `PackageManager` 能查到该包的 LAUNCHER Activity；查不到时只保留已知类名锚点。
+- 按 launcher / bubble 声明兜底依赖 `PackageManager` 能查到该包的 Activity 信息；查不到时只保留已知类名锚点。
+- 页面栈签名候选仅在已知类型零命中时启用；若 Telegram 改了页面栈容器类名，`maxDepth` 判定可能失准，日志里 `via=signature-fallback` 可判别。
 - `windowingMode` / 尺寸判定在个别 OEM 上可能取值异常，日志会打印实际值便于校正。
 - 无设置界面，行为不可运行时开关；要关闭只能停用模块。
 - release 未签名，正式分发需要自行配置 keystore。

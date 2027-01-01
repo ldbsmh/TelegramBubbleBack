@@ -84,7 +84,8 @@ public class TgBubbleBackModule extends XposedModule {
 
     /** 已解析出的目标 Activity 类（Manifest 锚点，跨版本稳定）。 */
     private static final Set<Class<?>> sTargetActivityClasses = ConcurrentHashMap.newKeySet();
-    /** 已解析出的页面栈持有类（按类型/签名动态找，见 resolveStackHolders）。 */
+    /** 已 hook 过的方法（父类兜底可能被两个目标类各请求一次，去重）。 */
+    private static final Set<Method> sHookedMethods = ConcurrentHashMap.newKeySet();
     /** 页面栈方法：优先 getFragmentStack，找不到按签名（无参返回 List）兜底。 */
     private static final Map<Class<?>, Method> sStackMethods = new ConcurrentHashMap<>();
 
@@ -167,8 +168,9 @@ public class TgBubbleBackModule extends XposedModule {
 
     /**
      * 目标 Activity 解析：不写死混淆名。
-     * 首选已知类名（Manifest 中声明，跨版本稳定）；类名变更时回落
-     * 到包管理器里该应用的 LAUNCHER 入口 Activity（Manifest 锚点）。
+     * 首选已知类名（Manifest 中声明，跨版本稳定）；类名变更时依次回落：
+     *   1) 包管理器里该应用的 LAUNCHER 入口 Activity（Manifest 锚点）；
+     *   2) 该包 manifest 里声明的、类名含 Bubble 的 Activity（气泡入口）。
      */
     private static List<Class<?>> resolveTargetClasses(ClassLoader cl, String pkg) {
         List<Class<?>> out = new ArrayList<>();
@@ -177,17 +179,8 @@ public class TgBubbleBackModule extends XposedModule {
         if (launch != null && isActivityClass(launch)) out.add(launch);
         if (bubble != null && isActivityClass(bubble) && bubble != launch) out.add(bubble);
 
-        if (out.isEmpty()) {
-            // 类名全变：用 Manifest 主入口 Activity 兜底。
-            for (String name : launcherActivities(pkg)) {
-                Class<?> c = tryLoad(cl, name);
-                if (c != null && isActivityClass(c) && !out.contains(c)) {
-                    out.add(c);
-                    log("resolved target via manifest launcher: " + name);
-                }
-            }
-        } else if (launch == null) {
-            // LaunchActivity 名变了但 BubbleActivity 还在：补一个入口。
+        if (launch == null) {
+            // LaunchActivity 名变了：用 Manifest 的 launcher 入口兜底。
             for (String name : launcherActivities(pkg)) {
                 Class<?> c = tryLoad(cl, name);
                 if (c != null && isActivityClass(c) && !out.contains(c)) {
@@ -197,9 +190,44 @@ public class TgBubbleBackModule extends XposedModule {
                 }
             }
         }
+        if (bubble == null) {
+            // BubbleActivity 名变了：它不是 launcher，从 manifest 里找
+            // 类名含 Bubble 的 Activity（应用内声明的气泡入口）。
+            for (String name : bubbleActivityNames(pkg)) {
+                Class<?> c = tryLoad(cl, name);
+                if (c != null && isActivityClass(c) && !out.contains(c)) {
+                    out.add(c);
+                    log("resolved bubble via manifest: " + name);
+                    break;
+                }
+            }
+        }
         sTargetActivityClasses.addAll(out);
         for (Class<?> c : out) log("target activity: " + c.getName());
         return out;
+    }
+
+    /** 该包 manifest 中类名含 Bubble 的 Activity 名（气泡 Activity 改名后的锚点）。 */
+    private static List<String> bubbleActivityNames(String pkg) {
+        List<String> names = new ArrayList<>();
+        try {
+            android.content.Context ctx = appContext();
+            android.content.pm.PackageManager pm =
+                    ctx == null ? null : ctx.getPackageManager();
+            if (pm == null) return names;
+            android.content.pm.ActivityInfo[] ais = pm.getPackageInfo(
+                    pkg, android.content.pm.PackageManager.GET_ACTIVITIES).activities;
+            if (ais == null) return names;
+            for (android.content.pm.ActivityInfo ai : ais) {
+                String n = ai == null ? null : ai.name;
+                if (n == null) continue;
+                String simple = n.substring(n.lastIndexOf('.') + 1);
+                if (simple.contains("Bubble") && !names.contains(n)) names.add(n);
+            }
+        } catch (Throwable t) {
+            log("bubbleActivityNames failed: " + t);
+        }
+        return names;
     }
 
     /** 取应用 Context 用于查 PackageManager；拿不到返回 null，调用方自动降级。 */
@@ -289,6 +317,7 @@ public class TgBubbleBackModule extends XposedModule {
 
         // onBackPressed 声明在 Activity 上，子类未必覆写：父类兜一层，
         // 没覆写也能被 hook 到（这是第 3 层兜底）。
+        boolean fromSuperclass = false;
         Method onBackPressed = null;
         try {
             onBackPressed = cls.getDeclaredMethod("onBackPressed");
@@ -297,6 +326,7 @@ public class TgBubbleBackModule extends XposedModule {
         if (onBackPressed == null) {
             try {
                 onBackPressed = Activity.class.getDeclaredMethod("onBackPressed");
+                fromSuperclass = true;
             } catch (Throwable ignored) {
             }
         }
@@ -305,8 +335,19 @@ public class TgBubbleBackModule extends XposedModule {
             return;
         }
         onBackPressed.setAccessible(true);
+        final boolean fallbackHook = fromSuperclass;
+        if (sHookedMethods.contains(onBackPressed)) {
+            // 父类兜底方法已被另一个目标类 hook 过：不重复注册。
+            log("onBackPressed already hooked: " + onBackPressed.getDeclaringClass().getName());
+            return;
+        }
         hook(onBackPressed).intercept(chain -> {
             Activity a = (Activity) chain.getThisObject();
+            if (fallbackHook && !isTargetActivity(a)) {
+                // 挂在 Activity 父类上时，所有 Activity 的返回都会进来，
+                // 必须按目标类过滤，否则别的 Activity 也被拖进判定。
+                return chain.proceed();
+            }
             if (sHandling.get() != null) {
                 // 已在本次返回处理中（预测回调转发进来），原生照常走，
                 // finish 转换由 finish hook 按锁存判定处理。
@@ -329,6 +370,8 @@ public class TgBubbleBackModule extends XposedModule {
                 sHandling.remove();
             }
         });
+        // hook 成功后才记入去重集合：注册失败时另一个目标类还能重试。
+        sHookedMethods.add(onBackPressed);
         log("hooked " + cls.getName() + " onCreate/onDestroy/onBackPressed");
     }
 
@@ -716,11 +759,11 @@ public class TgBubbleBackModule extends XposedModule {
 
     /**
      * 页面栈深度：不写死 ActionBarLayout 类名，靠结构特征找。
-     *   1) 候选字段：Activity 字段中类型为 ActionBarLayout 的（首选）；
-     *      类型对不上时，看字段类型上有没有「无参返回 List」的方法，
-     *      有就当作页面栈持有者候选（JDK/Android 值类型排除在外）。
+     *   1) 候选字段：优先 Activity 字段中类型为 ActionBarLayout 的；
+     *      该类型零命中时才启用签名候选（字段类型上有「无参返回 List」
+     *      的方法，JDK/Android 值类型排除），且只调名字带 stack 的方法。
      *      候选字段表按 Activity 类缓存，避免每次返回都扫反射。
-     *   2) 方法：优先未混淆的 getFragmentStack()，找不到就按签名挑，
+     *   2) 方法：优先未混淆的 getFragmentStack()，找不到再按签名挑，
      *      解析结果（含未命中）按类缓存。
      * 13.4.6：BubbleActivity 1 个 layout；LaunchActivity 3 个（主/平板副栏）。
      */
@@ -745,12 +788,39 @@ public class TgBubbleBackModule extends XposedModule {
         return out;
     }
 
-    /** Activity 类 → 可疑的页面栈持有字段，按类缓存（含父类字段）。 */
-    private static final Map<Class<?>, List<Field>> sStackHolderFields = new ConcurrentHashMap<>();
+    /** Activity 类 → 已知类型的页面栈字段（ActionBarLayout），按类缓存（含父类字段）。 */
+    private static final Map<Class<?>, List<Field>> sKnownHolderFields = new ConcurrentHashMap<>();
+    /** Activity 类 → 签名兜底候选字段，仅在已知类型零命中时启用。 */
+    private static final Map<Class<?>, List<Field>> sSigHolderFields = new ConcurrentHashMap<>();
 
+    /**
+     * 已知类型（ActionBarLayout）命中时只用已知类型；签名候选只在已知类型
+     * 零命中时才启用。否则字段类型只要有无参返回 List 的方法都会成候选，
+     * 误纳的候选 List size&gt;1 会抬高 maxDepth，根页面被误判成非根。
+     */
     private static List<Field> stackHolderFields(Class<?> activityClass) {
-        List<Field> cached = sStackHolderFields.get(activityClass);
-        if (cached != null) return cached;
+        List<Field> known = sKnownHolderFields.get(activityClass);
+        if (known == null) {
+            known = collectHolderFields(activityClass, true);
+            sKnownHolderFields.put(activityClass, known);
+            logHolderFields(activityClass, "known", known);
+        }
+        if (!known.isEmpty()) return known;
+
+        List<Field> sig = sSigHolderFields.get(activityClass);
+        if (sig == null) {
+            sig = collectHolderFields(activityClass, false);
+            sSigHolderFields.put(activityClass, sig);
+            logHolderFields(activityClass, "signature-fallback", sig);
+        }
+        return sig;
+    }
+
+    /**
+     * @param knownOnly true 只收类型为 ActionBarLayout 的字段；
+     *                  false 才收「类型上有无参返回 List 方法」的兜底候选。
+     */
+    private static List<Field> collectHolderFields(Class<?> activityClass, boolean knownOnly) {
         List<Field> found = new ArrayList<>();
         Class<?> c = activityClass;
         while (c != null && c != Object.class) {
@@ -760,29 +830,29 @@ public class TgBubbleBackModule extends XposedModule {
                 } catch (Throwable ignored) {
                 }
                 if (CLS_LAYOUT.equals(f.getType().getName())) {
-                    // 已知类型：首选候选。
                     found.add(f);
                     continue;
                 }
-                // 未知类型：字段类型上若有「无参、返回 List」的方法，就当作候选。
-                // 注意用声明类型判断，避免每实例都试；实际取值时再按对象类型解析。
-                if (resolveStackMethod(f.getType()) != null) {
+                if (!knownOnly && resolveStackMethod(f.getType()) != null) {
                     found.add(f);
                 }
             }
             c = c.getSuperclass();
         }
-        sStackHolderFields.put(activityClass, found);
-        // 每个 Activity 类只解析一次，日志也只在首次打印。
+        return found;
+    }
+
+    /** 每个 Activity 类只解析一次，日志也只在首次打印。 */
+    private static void logHolderFields(Class<?> activityClass, String via, List<Field> fields) {
         StringBuilder sb = new StringBuilder("stack holder fields: class=")
                 .append(activityClass.getSimpleName())
-                .append(" count=").append(found.size());
-        for (Field f : found) {
+                .append(" via=").append(via)
+                .append(" count=").append(fields.size());
+        for (Field f : fields) {
             sb.append(" ").append(f.getName())
                     .append(":").append(f.getType().getSimpleName());
         }
         log(sb.toString());
-        return found;
     }
 
     /** 页面栈方法解析：getFragmentStack 优先，否则按签名（无参返回 List）挑一个。 */
@@ -807,17 +877,17 @@ public class TgBubbleBackModule extends XposedModule {
         } catch (Throwable ignored) {
         }
         if (found == null && !isJdkValueType(cls)) {
+            // 只认名字里带 stack 的无参 List 方法：随便一个无参返回 List 的方法
+            // 可能有副作用，不能当栈读取调。
             for (Method m : cls.getMethods()) {
                 if (m.getParameterCount() != 0) continue;
                 if (!List.class.isAssignableFrom(m.getReturnType())) continue;
                 if (m.getDeclaringClass() == Object.class) continue;
-                String n = m.getName();
-                // 优先名字里带 stack 的，其次任意无参返回 List 的方法。
-                if (n.toLowerCase().contains("stack")) {
+                String n = m.getName().toLowerCase();
+                if (n.contains("stack")) {
                     found = m;
                     break;
                 }
-                if (found == null) found = m;
             }
         }
         if (found != null) {
