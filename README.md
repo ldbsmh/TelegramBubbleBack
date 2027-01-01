@@ -109,7 +109,33 @@ org.telegram.messenger
 
 ---
 
-## 4. 日志判据
+## 4. DEX 自适应（0.1.3）
+
+核心思路：**不写死混淆名，运行时按特征找**。混淆每版都变的是类名 / 字段名 / 方法名；不变的是结构特征。
+
+| 定位方式 | 本模块的用法 |
+| --- | --- |
+| **按类型找字段** | 页面栈持有者、Telegram 自有回调对象，都扫 Activity 字段按类型 / 接口认定，不记字段名 |
+| **按签名找方法** | 页面栈深度优先用未混淆的 `getFragmentStack()`；找不到就挑「无参、返回 List」的方法，结果按类缓存 |
+| **按 Manifest 锚** | 目标 Activity 类名变了，用 `PackageManager` 查该包 `LAUNCHER` 入口 Activity 兜底（Manifest 声明的名字跨版本稳定） |
+| **按结构特征认气泡** | Activity 类名含 `Bubble` 即按气泡 Activity 处理 |
+
+实际只剩三处版本敏感，且都有稳定锚点：
+
+1. `LaunchActivity` / `BubbleActivity` 类名 —— Manifest 锚定，且可用 launcher 兜底；
+2. `ActionBarLayout` 类名与 `getFragmentStack` —— 方法未混淆，且可按签名找；
+3. 页面栈深度语义 —— 结构真变了才会失效。
+
+因此 `13.4.6` 是**验证基线，不是只能跑这一版**。另外，`onBackPressed` 如果子类没覆写，会回落到 `Activity` 父类上挂钩；`onDestroy` / `onBackPressed` 挂钩失败只记日志，不影响整类接管。
+
+实现上还有两点防护：
+
+- **按类缓存**：候选字段表和方法解析结果都按 Activity 类缓存（未命中缓存哨兵），每次按键不再重复扫反射；
+- **值类型排除**：`java.*` / `android.*` / `kotlin.*` / 字符串等类型不参与「按签名挑方法」，避免把普通字段误当页面栈持有者。
+
+---
+
+## 5. 日志判据
 
 tag 固定为 **`TgBubbleBack`**，每一步判定都会打日志：
 
@@ -129,7 +155,7 @@ action=moveTaskToBack | action=pass
 
 ---
 
-## 5. 当前未实证项（待真机确认）
+## 6. 当前未实证项（待真机确认）
 
 | # | 假设 | 风险与兜底 |
 | --- | --- | --- |
@@ -140,7 +166,7 @@ action=moveTaskToBack | action=pass
 
 ---
 
-## 6. 构建
+## 7. 构建
 
 ```sh
 ./gradlew assembleDebug
@@ -155,7 +181,7 @@ Temurin JDK 21 → Gradle 9.4.1 → `gradle --no-daemon assembleDebug` → 上�
 
 ---
 
-## 7. 目录结构
+## 8. 目录结构
 
 ```
 TelegramBubbleBack/
@@ -171,7 +197,7 @@ TelegramBubbleBack/
 │  └─ src/main/
 │     ├─ AndroidManifest.xml            # 仅 label/icon/description
 │     ├─ java/com/ldbsmh/telegrambubbleback/
-│     │  └─ TgBubbleBackModule.java     # 全部逻辑（约 635 行）
+│     │  └─ TgBubbleBackModule.java     # 全部逻辑（约 790 行）
 │     └─ resources/META-INF/xposed/
 │        ├─ module.prop                 # minApi/targetApi=102, staticScope
 │        ├─ java_init.list              # 入口类
@@ -191,18 +217,21 @@ TelegramBubbleBack/
 
 ---
 
-## 8. 版本记录
+## 9. 版本记录
 
 | 版本 | versionCode | 变更 |
 | --- | --- | --- |
-| 0.1.2 | 3 | 当前版本；补充小窗尺寸作为气泡信号，`BUILD_TAG` 同步 |
+| 0.1.3 | 4 | 当前版本；DEX 自适应：目标 Activity 按 Manifest launcher 兜底、页面栈按签名找方法、气泡 Activity 按类名特征认、挂钩目标容错 |
+| 0.1.2 | 3 | 补充小窗尺寸作为气泡信号，`BUILD_TAG` 同步 |
 | 0.1.1 | 2 | 修复气泡判定顺序：不再用 `windowingMode=FULLSCREEN` 一票否决气泡信号 |
 | 0.1.0 | 1 | 初始版本：三层接管 + 日志判据 |
 
 ---
 
-## 9. 已知限制
+## 10. 已知限制
 
-- 只针对 Telegram `13.4.6` 的类结构做过静态解析；Telegram 升级后类名或字段变化会让第 2 层的反射发现与页面栈判定同时失效，表现是**退回原生行为**（放行），不会崩溃。
+- 结构特征读取依赖 Telegram 的类结构；即使类名、字段名、方法名变化，也会按类型 / 签名 / Manifest 锚点重新定位，实在找不到时**退回原生行为**（放行），不会崩溃。
+- 按 launcher 兜底依赖 `PackageManager` 能查到该包的 LAUNCHER Activity；查不到时只保留已知类名锚点。
+- `windowingMode` / 尺寸判定在个别 OEM 上可能取值异常，日志会打印实际值便于校正。
 - 无设置界面，行为不可运行时开关；要关闭只能停用模块。
 - release 未签名，正式分发需要自行配置 keystore。

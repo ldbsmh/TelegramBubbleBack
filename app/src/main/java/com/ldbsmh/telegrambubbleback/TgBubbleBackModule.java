@@ -57,16 +57,36 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  * <p>未实证（待真机）：moveTaskToBack 在气泡任务上是否等价于贴边收起；
  * PRIORITY_OVERLAY 对普通应用回调是否被系统采纳（有第 2/3 层兜底）；
  * windowingMode 在气泡展开/收起态的实际取值（日志会打印）。
+ *
+ * <p><b>DEX 自适应（0.1.3）：不写死混淆名，运行时按特征找。</b>
+ * 混淆每版都变的是类名/字段名/方法名，不变的是结构特征：
+ * <ul>
+ *   <li>按类型找字段：页面栈持有者、Telegram 自有回调对象，都是扫 Activity
+ *       字段按类型/接口认定，不记字段名；</li>
+ *   <li>按签名找方法：页面栈方法优先 getFragmentStack()（未混淆），
+ *       找不到就挑「无参、返回 List」的方法，结果按类缓存；</li>
+ *   <li>按 Manifest 锚：目标 Activity 类名变了，就用 PackageManager 查该包
+ *       LAUNCHER 入口 Activity 兜底（Manifest 声明的名字跨版本稳定）；</li>
+ *   <li>按结构特征认气泡：Activity 类名含 Bubble，即气泡 Activity。</li>
+ * </ul>
+ * 13.4.6 是验证基线，不是只能跑这一版。
  */
 public class TgBubbleBackModule extends XposedModule {
     private static final String TAG = "TgBubbleBack";
-    private static final String BUILD_TAG = "v0.1.2";
+    private static final String BUILD_TAG = "v0.1.3";
 
     private static final String PKG_WEB = "org.telegram.messenger.web";
     private static final String PKG_MAIN = "org.telegram.messenger";
+    // 类名只作为首选锚点，找不到时依次回落到 Manifest 声明（见 resolveTargetClasses）。
     private static final String CLS_LAUNCH = "org.telegram.ui.LaunchActivity";
     private static final String CLS_BUBBLE = "org.telegram.ui.BubbleActivity";
     private static final String CLS_LAYOUT = "org.telegram.ui.ActionBar.ActionBarLayout";
+
+    /** 已解析出的目标 Activity 类（Manifest 锚点，跨版本稳定）。 */
+    private static final Set<Class<?>> sTargetActivityClasses = ConcurrentHashMap.newKeySet();
+    /** 已解析出的页面栈持有类（按类型/签名动态找，见 resolveStackHolders）。 */
+    /** 页面栈方法：优先 getFragmentStack，找不到按签名（无参返回 List）兜底。 */
+    private static final Map<Class<?>, Method> sStackMethods = new ConcurrentHashMap<>();
 
     // WindowConfiguration windowing modes（反射读取，避免隐藏 API 编译依赖）
     private static final int WINDOWING_MODE_FULLSCREEN = 1;
@@ -119,17 +139,18 @@ public class TgBubbleBackModule extends XposedModule {
         sHooked = true;
         ClassLoader cl = param.getDefaultClassLoader();
         log("package loaded: pkg=" + pkg + " first=" + param.isFirstPackage());
-        try {
-            hookActivityClass(cl.loadClass(CLS_LAUNCH));
-        } catch (Throwable t) {
-            log("hook LaunchActivity failed: " + t);
+        List<Class<?>> targets = resolveTargetClasses(cl, pkg);
+        for (Class<?> cls : targets) {
+            try {
+                hookActivityClass(cls);
+            } catch (Throwable t) {
+                log("hook activity failed: " + cls.getName() + " err=" + t);
+            }
         }
-        try {
-            hookActivityClass(cl.loadClass(CLS_BUBBLE));
-        } catch (Throwable t) {
-            log("hook BubbleActivity failed: " + t);
+        if (targets.isEmpty()) {
+            log("no target activity resolved: module inert");
         }
-        // finish 声明在 Activity 上，hook 后按 thisObject 类名过滤。
+        // finish 声明在 Activity 上，hook 后按 thisObject 类过滤。
         try {
             hook(Activity.class.getMethod("finish")).intercept(chain -> {
                 Object self = chain.getThisObject();
@@ -144,12 +165,98 @@ public class TgBubbleBackModule extends XposedModule {
         }
     }
 
+    /**
+     * 目标 Activity 解析：不写死混淆名。
+     * 首选已知类名（Manifest 中声明，跨版本稳定）；类名变更时回落
+     * 到包管理器里该应用的 LAUNCHER 入口 Activity（Manifest 锚点）。
+     */
+    private static List<Class<?>> resolveTargetClasses(ClassLoader cl, String pkg) {
+        List<Class<?>> out = new ArrayList<>();
+        Class<?> launch = tryLoad(cl, CLS_LAUNCH);
+        Class<?> bubble = tryLoad(cl, CLS_BUBBLE);
+        if (launch != null && isActivityClass(launch)) out.add(launch);
+        if (bubble != null && isActivityClass(bubble) && bubble != launch) out.add(bubble);
+
+        if (out.isEmpty()) {
+            // 类名全变：用 Manifest 主入口 Activity 兜底。
+            for (String name : launcherActivities(pkg)) {
+                Class<?> c = tryLoad(cl, name);
+                if (c != null && isActivityClass(c) && !out.contains(c)) {
+                    out.add(c);
+                    log("resolved target via manifest launcher: " + name);
+                }
+            }
+        } else if (launch == null) {
+            // LaunchActivity 名变了但 BubbleActivity 还在：补一个入口。
+            for (String name : launcherActivities(pkg)) {
+                Class<?> c = tryLoad(cl, name);
+                if (c != null && isActivityClass(c) && !out.contains(c)) {
+                    out.add(c);
+                    log("resolved launch via manifest launcher: " + name);
+                    break;
+                }
+            }
+        }
+        sTargetActivityClasses.addAll(out);
+        for (Class<?> c : out) log("target activity: " + c.getName());
+        return out;
+    }
+
+    /** 取应用 Context 用于查 PackageManager；拿不到返回 null，调用方自动降级。 */
+    private static android.content.Context appContext() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Method cur = at.getMethod("currentApplication");
+            Object app = cur.invoke(null);
+            if (app instanceof android.content.Context) return (android.content.Context) app;
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static List<String> launcherActivities(String pkg) {
+        List<String> names = new ArrayList<>();
+        try {
+            android.content.Context ctx = appContext();
+            android.content.pm.PackageManager pm =
+                    ctx == null ? null : ctx.getPackageManager();
+            if (pm == null) return names;
+            android.content.Intent intent = new android.content.Intent(
+                    android.content.Intent.ACTION_MAIN, null);
+            intent.addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+            intent.setPackage(pkg);
+            List<android.content.pm.ResolveInfo> ris =
+                    pm.queryIntentActivities(intent, 0);
+            for (android.content.pm.ResolveInfo ri : ris) {
+                String n = ri.activityInfo == null ? null : ri.activityInfo.name;
+                if (n != null && !names.contains(n)) names.add(n);
+            }
+        } catch (Throwable t) {
+            log("launcherActivities failed: " + t);
+        }
+        return names;
+    }
+
+    private static Class<?> tryLoad(ClassLoader cl, String name) {
+        try {
+            return cl.loadClass(name);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean isActivityClass(Class<?> c) {
+        return Activity.class.isAssignableFrom(c) && c != Activity.class;
+    }
+
     private static boolean isTargetActivity(Activity a) {
-        String n = a.getClass().getName();
-        return CLS_LAUNCH.equals(n) || CLS_BUBBLE.equals(n);
+        return sTargetActivityClasses.contains(a.getClass())
+                || CLS_LAUNCH.equals(a.getClass().getName())
+                || CLS_BUBBLE.equals(a.getClass().getName());
     }
 
     private void hookActivityClass(Class<?> cls) throws Throwable {
+        // onCreate 是必需锚点：拿不到就无法注册回调，整类跳过。
         Method onCreate = cls.getDeclaredMethod("onCreate", Bundle.class);
         onCreate.setAccessible(true);
         hook(onCreate).intercept(chain -> {
@@ -168,15 +275,35 @@ public class TgBubbleBackModule extends XposedModule {
             return result;
         });
 
-        Method onDestroy = cls.getDeclaredMethod("onDestroy");
-        onDestroy.setAccessible(true);
-        hook(onDestroy).intercept(chain -> {
-            Activity a = (Activity) chain.getThisObject();
-            unregisterOurCallback(a);
-            return chain.proceed();
-        });
+        try {
+            Method onDestroy = cls.getDeclaredMethod("onDestroy");
+            onDestroy.setAccessible(true);
+            hook(onDestroy).intercept(chain -> {
+                Activity a = (Activity) chain.getThisObject();
+                unregisterOurCallback(a);
+                return chain.proceed();
+            });
+        } catch (Throwable t) {
+            log("hook onDestroy failed (optional): " + cls.getName() + " err=" + t);
+        }
 
-        Method onBackPressed = cls.getDeclaredMethod("onBackPressed");
+        // onBackPressed 声明在 Activity 上，子类未必覆写：父类兜一层，
+        // 没覆写也能被 hook 到（这是第 3 层兜底）。
+        Method onBackPressed = null;
+        try {
+            onBackPressed = cls.getDeclaredMethod("onBackPressed");
+        } catch (Throwable ignored) {
+        }
+        if (onBackPressed == null) {
+            try {
+                onBackPressed = Activity.class.getDeclaredMethod("onBackPressed");
+            } catch (Throwable ignored) {
+            }
+        }
+        if (onBackPressed == null) {
+            log("no onBackPressed hook target: " + cls.getName());
+            return;
+        }
         onBackPressed.setAccessible(true);
         hook(onBackPressed).intercept(chain -> {
             Activity a = (Activity) chain.getThisObject();
@@ -441,7 +568,12 @@ public class TgBubbleBackModule extends XposedModule {
     }
 
     private static boolean isBubbleActivity(Activity a) {
-        return CLS_BUBBLE.equals(a.getClass().getName());
+        Class<?> c = a.getClass();
+        if (CLS_BUBBLE.equals(c.getName())) return true;
+        // 类名变更时按结构特征认：气泡 Activity 的类名含 Bubble。
+        // 收紧：只要顶层类（排除匿名/内部类），避免误判 Telegram 内部类。
+        if (c.getEnclosingClass() != null) return false;
+        return c.getSimpleName().contains("Bubble");
     }
 
     // ---------- 状态判定 ----------
@@ -583,31 +715,132 @@ public class TgBubbleBackModule extends XposedModule {
     }
 
     /**
-     * 页面栈深度：扫描 Activity 字段中类型为 ActionBarLayout 者，
-     * 调其未混淆的 getFragmentStack() 取 size。
-     * 13.4.6：BubbleActivity 1 个 layout；LaunchActivity 3 个（主/平板副栏），
-     * 非平板气泡下副栏为 null 或空栈。
+     * 页面栈深度：不写死 ActionBarLayout 类名，靠结构特征找。
+     *   1) 候选字段：Activity 字段中类型为 ActionBarLayout 的（首选）；
+     *      类型对不上时，看字段类型上有没有「无参返回 List」的方法，
+     *      有就当作页面栈持有者候选（JDK/Android 值类型排除在外）。
+     *      候选字段表按 Activity 类缓存，避免每次返回都扫反射。
+     *   2) 方法：优先未混淆的 getFragmentStack()，找不到就按签名挑，
+     *      解析结果（含未命中）按类缓存。
+     * 13.4.6：BubbleActivity 1 个 layout；LaunchActivity 3 个（主/平板副栏）。
      */
     private static List<Integer> stackDepths(Activity a) {
         List<Integer> out = new ArrayList<>();
-        Class<?> c = a.getClass();
+        // 字段扫描结果按类缓存：每次返回都做一轮反射 + 方法解析太浪费，
+        // Activity 类的字段结构不会变。
+        List<Field> holders = stackHolderFields(a.getClass());
+        for (Field f : holders) {
+            Object layout;
+            try {
+                layout = f.get(a);
+            } catch (Throwable t) {
+                continue;
+            }
+            if (layout == null) continue;
+            Method m = resolveStackMethod(layout.getClass());
+            if (m == null) continue;
+            Object stack = invokeMaybe(m, layout);
+            if (stack instanceof List) out.add(((List<?>) stack).size());
+        }
+        return out;
+    }
+
+    /** Activity 类 → 可疑的页面栈持有字段，按类缓存（含父类字段）。 */
+    private static final Map<Class<?>, List<Field>> sStackHolderFields = new ConcurrentHashMap<>();
+
+    private static List<Field> stackHolderFields(Class<?> activityClass) {
+        List<Field> cached = sStackHolderFields.get(activityClass);
+        if (cached != null) return cached;
+        List<Field> found = new ArrayList<>();
+        Class<?> c = activityClass;
         while (c != null && c != Object.class) {
             for (Field f : c.getDeclaredFields()) {
-                if (!CLS_LAYOUT.equals(f.getType().getName())) continue;
                 try {
                     f.setAccessible(true);
-                    Object layout = f.get(a);
-                    if (layout == null) continue;
-                    Method m = layout.getClass().getMethod("getFragmentStack");
-                    Object stack = m.invoke(layout);
-                    if (stack instanceof List) out.add(((List<?>) stack).size());
-                } catch (Throwable t) {
-                    log("stackDepths failed: field=" + f.getName() + " err=" + t);
+                } catch (Throwable ignored) {
+                }
+                if (CLS_LAYOUT.equals(f.getType().getName())) {
+                    // 已知类型：首选候选。
+                    found.add(f);
+                    continue;
+                }
+                // 未知类型：字段类型上若有「无参、返回 List」的方法，就当作候选。
+                // 注意用声明类型判断，避免每实例都试；实际取值时再按对象类型解析。
+                if (resolveStackMethod(f.getType()) != null) {
+                    found.add(f);
                 }
             }
             c = c.getSuperclass();
         }
-        return out;
+        sStackHolderFields.put(activityClass, found);
+        return found;
+    }
+
+    /** 页面栈方法解析：getFragmentStack 优先，否则按签名（无参返回 List）挑一个。 */
+    private static final Method NO_METHOD; // 哨兵：解析不到方法（ConcurrentHashMap 不允许 null 值）
+
+    static {
+        try {
+            NO_METHOD = Object.class.getMethod("toString");
+        } catch (Throwable t) {
+            throw new ExceptionInInitializerError(t);
+        }
+    }
+
+    private static Method resolveStackMethod(Class<?> cls) {
+        Method cached = sStackMethods.get(cls);
+        if (cached == NO_METHOD) return null;
+        if (cached != null) return cached;
+
+        Method found = null;
+        try {
+            found = cls.getMethod("getFragmentStack");
+        } catch (Throwable ignored) {
+        }
+        if (found == null && !isJdkValueType(cls)) {
+            for (Method m : cls.getMethods()) {
+                if (m.getParameterCount() != 0) continue;
+                if (!List.class.isAssignableFrom(m.getReturnType())) continue;
+                if (m.getDeclaringClass() == Object.class) continue;
+                String n = m.getName();
+                // 优先名字里带 stack 的，其次任意无参返回 List 的方法。
+                if (n.toLowerCase().contains("stack")) {
+                    found = m;
+                    break;
+                }
+                if (found == null) found = m;
+            }
+        }
+        if (found != null) {
+            try {
+                found.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+        }
+        // 未命中也缓存哨兵，避免每次返回都重扫一遍方法表。
+        sStackMethods.put(cls, found == null ? NO_METHOD : found);
+        return found;
+    }
+
+    /**
+     * 排除 JDK/Android 自带的容器与值类型：它们的无参 List 方法（如
+     * CharSequence 相关）不可能是 Telegram 页面栈，否则会把普通字段误当候选。
+     */
+    private static boolean isJdkValueType(Class<?> cls) {
+        String n = cls.getName();
+        if (n.startsWith("java.") || n.startsWith("javax.")
+                || n.startsWith("android.") || n.startsWith("kotlin.")) return true;
+        if (cls.isPrimitive() || cls.isArray() || cls.isEnum()) return true;
+        String s = cls.getSimpleName();
+        return "String".equals(s) || "StringBuilder".equals(s) || "StringBuffer".equals(s);
+    }
+
+    private static Object invokeMaybe(Method m, Object target) {
+        try {
+            return m.invoke(target);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static Boolean launchedFromBubble(Activity a) {
