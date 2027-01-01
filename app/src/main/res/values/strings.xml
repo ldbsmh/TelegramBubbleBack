@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TelegramBubbleBack</string>
+    <string name="app_name">TgBB</string>
     <string name="module_description">Telegram 气泡根页面返回贴边（进程内极简模块，默认开启）</string>
     <string name="settings_desc">Telegram 气泡根页面返回贴边模块。日志默认关闭，仅在排查适配问题时开启。</string>
     <string name="settings_log_label">输出日志</string>

@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TelegramBubbleBack"
+rootProject.name = "TgBB"
 include(":app")

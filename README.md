@@ -1,4 +1,4 @@
-# TelegramBubbleBack
+# TgBB
 
 极简 **LSPosed / libxposed 现代 API** 模块，只作用于 Telegram 进程。
 
@@ -15,7 +15,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 模块名 / 应用名 | `TelegramBubbleBack` |
+| 模块名 / 应用名 | `TgBB`（Telegram Bubble Back 缩写） |
 | 包名 / namespace | `com.ldbsmh.telegrambubbleback` |
 | 入口类 | `com.ldbsmh.telegrambubbleback.TgBubbleBackModule` |
 | 版本 | `0.1.6`（versionCode `7`） |
@@ -148,7 +148,7 @@ org.telegram.messenger
 
 ## 5. 日志判据与日志开关
 
-**日志默认关闭。** 开关在模块 App 里：打开 TelegramBubbleBack App，拨「输出日志」。
+**日志默认关闭。** 开关在模块 App 里：打开 TgBB App，拨「输出日志」。
 开关为关时普通判定日志不输出（`log()` 直接返回），仅加载/适配诊断行（module loaded、target activity、stack holder fields 等）始终输出，方便排查模块是否加载、适配走哪条路；为开时判定日志也写到框架日志。
 
 开关怎么传过去：
@@ -209,14 +209,14 @@ action=moveTaskToBack | action=pass
 - `lint`：`abortOnError = false`、`checkReleaseBuilds = false`。
 
 CI（`.github/workflows/build.yml`）在 `push` 到 `main`、PR、手动触发时运行：
-Temurin JDK 21 → Gradle 9.4.1 → `gradle --no-daemon assembleDebug` → 上传 `TelegramBubbleBack-debug` artifact。
+Temurin JDK 21 → Gradle 9.4.1 → `gradle --no-daemon assembleDebug` → 上传 `TgBB-debug` artifact。
 
 ---
 
 ## 8. 目录结构
 
 ```
-TelegramBubbleBack/
+TgBB/
 ├─ .github/workflows/build.yml          # CI：assembleDebug + 上传 APK
 ├─ build.gradle.kts                     # 根构建脚本（仅声明插件）
 ├─ settings.gradle.kts                  # 仓库配置、模块 include
