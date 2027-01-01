@@ -773,6 +773,15 @@ public class TgBubbleBackModule extends XposedModule {
             c = c.getSuperclass();
         }
         sStackHolderFields.put(activityClass, found);
+        // 每个 Activity 类只解析一次，日志也只在首次打印。
+        StringBuilder sb = new StringBuilder("stack holder fields: class=")
+                .append(activityClass.getSimpleName())
+                .append(" count=").append(found.size());
+        for (Field f : found) {
+            sb.append(" ").append(f.getName())
+                    .append(":").append(f.getType().getSimpleName());
+        }
+        log(sb.toString());
         return found;
     }
 
