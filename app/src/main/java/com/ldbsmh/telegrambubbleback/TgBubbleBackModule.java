@@ -73,7 +73,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  */
 public class TgBubbleBackModule extends XposedModule {
     private static final String TAG = "TgBubbleBack";
-    private static final String BUILD_TAG = "v0.1.6";
+    private static final String BUILD_TAG = "v0.1.7";
 
     public TgBubbleBackModule() {
         // 框架按 java_init.list 反射实例化，构造函数里就把实例挂上，
@@ -165,20 +165,30 @@ public class TgBubbleBackModule extends XposedModule {
     private static volatile boolean sPrefWatcherRegistered;
 
     /**
-     * 注册偏好变更监听：模块 App 里改开关后，注入进程侧能立刻生效，
-     * 不必等重启 Telegram。注册失败（框架不支持/已注册）静默忽略。
+     * 偏好监听器必须静态强引用持有：SharedPreferences 的监听器表是弱引用，
+     * 传匿名 lambda 注册完就没人引用，GC 后监听静默失效——拨开关不再
+     * 实时生效，只能等进程重启重读。这是日志开关最容易踩的坑。
      */
-    private static void watchLogPref() {
+    private static final android.content.SharedPreferences.OnSharedPreferenceChangeListener
+            sPrefListener = (prefs, key) -> {
+        // key 为 null 表示整组被 clear，同样要刷新缓存。
+        if (key == null || PREF_LOG.equals(key)) {
+            sLogEnabled = prefs.getBoolean(PREF_LOG, false);
+        }
+    };
+
+    /**
+     * 注册偏好变更监听：模块 App 里改开关后，注入进程侧能立刻生效，
+     * 不必等重启 Telegram。注册失败（框架不支持/已注册）静默忽略，
+     * 但不置已注册标记，下次 onPackageLoaded 还能重试。
+     */
+    private static synchronized void watchLogPref() {
         if (sPrefWatcherRegistered) return;
         TgBubbleBackModule inst = sInstance;
         if (inst == null) return;
         try {
-            inst.getRemotePreferences(PREFS_NAME).registerOnSharedPreferenceChangeListener(
-                    (prefs, key) -> {
-                        if (PREF_LOG.equals(key)) {
-                            sLogEnabled = prefs.getBoolean(PREF_LOG, false);
-                        }
-                    });
+            inst.getRemotePreferences(PREFS_NAME)
+                    .registerOnSharedPreferenceChangeListener(sPrefListener);
             sPrefWatcherRegistered = true;
         } catch (Throwable ignored) {
         }
